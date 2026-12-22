@@ -4,7 +4,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
-#include "vision.hpp"
+#include "chessvision.hpp"
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -19,6 +19,13 @@ constexpr COLORREF bg = RGB(17, 23, 33), panel = RGB(32, 43, 59), ink = RGB(242,
 const wchar_t *rules[] = {L"Английские",  L"Русские",  L"Бразильские",   L"Международные", L"Тайские",
                           L"Итальянские", L"Турецкие", L"Португальские", L"Фризские"};
 HWND mainWin, mirror, overlay, selectWin, sourceWin;
+Rule previousDraughts = Russian;
+
+bool hasFen = false;
+Position preset;
+int attempts = 0;
+bool foundGrid = false;
+
 Box region;
 POINT anchor{}, cursorPos{};
 bool dragging = false, live = false, paused = false, hidden = false, separate = false, dark = false,
@@ -26,6 +33,7 @@ bool dragging = false, live = false, paused = false, hidden = false, separate = 
 bool scanPending = false, manualPending = false, overlayExcluded = false;
 int speed = 1, hotErrors = 0;
 Rule rule = Russian;
+bool isChess() { return rule == Chess; }
 Position board;
 Result hint;
 Cells lastRead{};
@@ -52,7 +60,8 @@ struct Worker {
                 auto p = request;
                 pending = false;
                 l.unlock();
-                auto r = Search().run(p, budget, &generation, ticket);
+                auto r = p.rule == Chess ? chess::Engine{}.run(p, budget, &generation, ticket)
+                                         : Search().run(p, budget, &generation, ticket);
                 l.lock();
                 if (ticket == generation && !quit) {
                     result = std::move(r);
@@ -148,6 +157,10 @@ wstring notation(const Move &m) {
     auto s = name(m.from);
     for (int j = 0; j < m.len; ++j)
         s += (m.kills ? L" × " : L" – ") + name(m.path[j]);
+    if (m.promotion) {
+        s += L" = ";
+        s += L"  КСЛФ"[std::abs(m.finalPiece)];
+    }
     return s;
 }
 bool showHint() {
@@ -162,12 +175,20 @@ wstring headline() {
         return status;
     if (hidden)
         return L"Подсказки скрыты  ·  F6 для показа";
+    if (isChess() && !chess::valid(board))
+        return L"Уточните фигуры или очередь хода";
     if (busy)
         return L"Идёт расчёт…";
-    if (board.turn < 0)
+    if (board.turn < 0) {
+        if (isChess() && chess::moves(board).empty())
+            return chess::check(board, -1) ? L"Мат" : L"Пат";
         return L"Ход соперника";
-    if (hint.line.empty())
+    }
+    if (hint.line.empty()) {
+        if (isChess())
+            return chess::check(board, board.turn) ? L"Мат" : L"Пат";
         return L"Нет доступных ходов";
+    }
     return L"Ваш ход   " + notation(hint.line.front());
 }
 void paintMain(HDC dc) {
@@ -181,13 +202,23 @@ void paintMain(HDC dc) {
     auto title = [&](int y, const wchar_t *s) {
         label(dc, {24, y, 506, y + 23}, s, 15, sub, false, FW_SEMIBOLD);
     };
-    title(77, L"Правила игры");
-    for (int i = 0; i < 9; ++i)
-        button(dc, i, 24 + 161 * (i % 3), 106 + 43 * (i / 3), 154, 36, rules[i], rule == i, 15);
+    button(dc, 30, 24, 71, 234, 36, L"Шашки", !isChess(), 17);
+    button(dc, 31, 266, 71, 234, 36, L"Шахматы", isChess(), 17);
+    if (isChess()) {
+        label(dc, {24, 114, 500, 141}, L"Обычные шахматы   ·   Chess.com и Draughts.io", 16, ink, false,
+              FW_SEMIBOLD);
+        label(dc, {24, 141, 500, 167}, L"Лучше начать с первого хода. Для другой позиции доступен FEN.", 14,
+              sub);
+        button(dc, 32, 24, 178, 234, 40, hasFen ? L"Сбросить FEN" : L"Вставить FEN", hasFen);
+        label(dc, {273, 178, 501, 218}, hasFen ? L"Позиция загружена" : L"Из буфера обмена", 15, sub, true);
+    } else {
+        for (int i = 0; i < 9; ++i)
+            button(dc, i, 24 + 161 * (i % 3), 117 + 39 * (i / 3), 154, 33, rules[i], rule == i, 15);
+    }
     title(242, L"Где показывать ход");
     button(dc, 10, 24, 270, 234, 38, L"Поверх браузера", !separate);
     button(dc, 11, 266, 270, 234, 38, L"Отдельное окно", separate);
-    title(321, L"Мои шашки внизу");
+    title(321, isChess() ? L"Мои фигуры внизу" : L"Мои шашки внизу");
     label(dc, {266, 321, 498, 344}, L"Сейчас ходят", 15, sub, false, FW_SEMIBOLD);
     for (int i = 0; i < 2; ++i) {
         button(dc, 12 + i, 24 + i * 120, 349, 114, 36, i ? L"Чёрные" : L"Белые", dark == i);
@@ -199,7 +230,8 @@ void paintMain(HDC dc) {
         button(dc, 16 + i, 24 + i * 161, 426, 154, 36, times[i], speed == i, 15);
     label(dc, {24, 471, 500, 496}, headline(), 15, live && !waiting ? mint : ink);
     label(dc, {24, 495, 500, 519},
-          live ? L"Дамки в начале разбора отмечаются щелчком в отдельном окне."
+          live ? (isChess() ? L"Для сверки фигур нажмите F8. Исправление — щелчком по клетке."
+                            : L"Дамки в начале разбора отмечаются щелчком в отдельном окне.")
                : L"Держите доску целиком на экране. Можно выделить её вручную.",
           14, sub);
     button(dc, 20, 24, 532, 268, 46, L"Найти доску", true, 18);
@@ -253,7 +285,7 @@ void paintMirror(HDC dc) {
     fill(dc, {0, 0, AW, AH}, bg);
     label(dc, {20, 6, 380, 46}, headline(), 19, mint, false, FW_SEMIBOLD);
     int n = board.n(), s = SIDE / n, parity = 1;
-    if (rule != Turkish)
+    if (rule != Turkish && !isChess())
         for (int i = 0; i < n * n; ++i)
             if (board.c[i]) {
                 parity = (i + i / n) & 1;
@@ -266,6 +298,26 @@ void paintMirror(HDC dc) {
         if (!board.c[i])
             continue;
         bool white = (board.c[i] > 0) != dark;
+        if (isChess()) {
+            wchar_t glyph = wchar_t(0x265F - (std::abs(board.c[i]) - 1));
+
+            auto f = CreateFontW(-s * 4 / 5, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
+                                 ANTIALIASED_QUALITY, 0, L"Segoe UI Symbol");
+            auto old = SelectObject(dc, f);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, bg);
+            for (int j = -1; j <= 1; j++)
+                for (int k = -1; k <= 1; k++) {
+                    RECT r{x + j, y + k, x + s + j, y + s + k};
+                    DrawTextW(dc, &glyph, 1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+                }
+            SetTextColor(dc, white ? RGB(255, 251, 238) : RGB(29, 38, 53));
+            RECT r{x, y, x + s, y + s};
+            DrawTextW(dc, &glyph, 1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+            SelectObject(dc, old);
+            DeleteObject(f);
+            continue;
+        }
         int a = x + s / 2, b = y + s / 2;
         disk(dc, a, b + 1, s * 2 / 5, RGB(14, 29, 39));
         disk(dc, a, b, s * 2 / 5 - 1, white ? RGB(255, 247, 222) : RGB(29, 36, 49));
@@ -283,7 +335,10 @@ void paintMirror(HDC dc) {
         label(dc, {20, 468, 380, 492},
               L"Глубина " + to_wstring(hint.depth) + L"   ·   Позиций " + to_wstring(hint.nodes), 14, sub);
     }
-    label(dc, {12, 499, 388, 528}, L"Клик по шашке — дамка     ·     F9 — пауза", 15, sub, true);
+    label(dc, {12, 499, 388, 528},
+          isChess() ? L"ЛКМ — тип фигуры   ·   ПКМ — цвет   ·   F9 — пауза"
+                    : L"Клик по шашке — дамка     ·     F9 — пауза",
+          14, sub, true);
 }
 RECT desktop() {
     int x = GetSystemMetrics(SM_XVIRTUALSCREEN), y = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -327,13 +382,21 @@ BOOL CALLBACK collect(HWND win, LPARAM data) {
     wchar_t cls[100]{}, title[256]{};
     GetClassNameW(win, cls, 100);
     GetWindowTextW(win, title, 256);
-    if (wcscmp(cls, L"Chrome_WidgetWin_1") && wcscmp(cls, L"MozillaWindowClass") &&
-        wcscmp(cls, L"ApplicationFrameWindow"))
-        return TRUE;
+
     wstring name = title;
     std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return std::towlower(c); });
     auto &wins = *reinterpret_cast<std::vector<HWND> *>(data);
-    if (name.find(L"draughts") != wstring::npos || name.find(L"шаш") != wstring::npos)
+    bool titled = name.find(L"draughts") != wstring::npos || name.find(L"шаш") != wstring::npos ||
+                  name.find(L"chess") != wstring::npos || name.find(L"шахмат") != wstring::npos;
+    if (win == mainWin || win == mirror || win == overlay || win == selectWin)
+        return TRUE;
+    if (!titled && wcsncmp(cls, L"Chrome_WidgetWin_", wcslen(L"Chrome_WidgetWin_")) &&
+        wcscmp(cls, L"MozillaWindowClass") && wcscmp(cls, L"ApplicationFrameWindow") &&
+        name.find(L"firefox") == wstring::npos && name.find(L"chrome") == wstring::npos &&
+        name.find(L"opera") == wstring::npos && name.find(L"edge") == wstring::npos &&
+        name.find(L"браузер") == wstring::npos)
+        return TRUE;
+    if (titled || win == GetForegroundWindow())
         wins.insert(wins.begin(), win);
     else
         wins.push_back(win);
@@ -341,13 +404,17 @@ BOOL CALLBACK collect(HWND win, LPARAM data) {
 }
 RECT boxRect() { return {region.x, region.y, region.x + region.len, region.y + region.len}; }
 void refresh() {
+    if (mainWin) {
+        auto caption = live ? L"DraughtsCoach  ·  " + headline() : wstring(L"DraughtsCoach");
+        SetWindowTextW(mainWin, caption.c_str());
+    }
     InvalidateRect(mainWin, nullptr, FALSE);
     InvalidateRect(mirror, nullptr, FALSE);
     if (!live || !separate)
         ShowWindow(mirror, SW_HIDE);
     else if (!IsWindowVisible(mirror))
         ShowWindow(mirror, SW_SHOWNOACTIVATE);
-    if (!separate && showHint()) {
+    if (!separate && live && !paused && !hidden && !waiting) {
         SetWindowPos(overlay, HWND_TOPMOST, region.x, region.y, region.len, region.len,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(overlay, nullptr, FALSE);
@@ -358,7 +425,7 @@ void analyse() {
     progress = 0;
     ++generation;
     hint = {};
-    busy = live && board.turn == 1 && !paused && !waiting;
+    busy = live && board.turn == 1 && !paused && !waiting && (!isChess() || chess::valid(board));
     if (busy)
         worker.submit();
     refresh();
@@ -385,7 +452,19 @@ bool connectBoard(Box b, HWND owner, Reading seen) {
     if (!seen.valid)
         return false;
     bool same = live && board.rule == rule && matches(board, seen.pieces);
-    if (!same) {
+    if (isChess()) {
+        if (hasFen) {
+            if (!matches(preset, seen.pieces))
+                return false;
+            board = preset;
+            hasFen = false;
+        } else if (!same) {
+            if (!live || board.rule != Chess || !chess::track(board, seen.pieces, seen.types))
+                board = recognizeChess(seen, dark, board.turn);
+        }
+        if (!chess::valid(board))
+            separate = true;
+    } else if (!same) {
         int turn = board.turn;
         board = {};
         board.turn = turn;
@@ -412,37 +491,50 @@ bool connectBoard(Box b, HWND owner, Reading seen) {
 }
 void scan() {
     scanPending = false;
+    bool manual = manualPending;
     int n = sizeOf(rule);
+    DwmFlush();
     if (manualPending) {
         manualPending = false;
         auto im = capture(boxRect());
         HWND src =
             GetAncestor(WindowFromPoint({region.x + region.len / 2, region.y + region.len / 2}), GA_ROOT);
-        if (im.w && connectBoard(region, src, readBoard(im, {0, 0, region.len}, rule, dark)))
+        foundGrid = im.w && gridQuality(im, {0, 0, region.len}, n) >= 74;
+        if (im.w && connectBoard(region, src, observe(im, {0, 0, region.len}, rule, dark)))
             return;
     } else {
         std::vector<HWND> wins;
+
         EnumWindows(collect, (LPARAM)&wins);
         for (auto win : wins) {
             RECT rr{}, clip{}, desk = desktop();
             GetWindowRect(win, &rr);
-            if (!IntersectRect(&clip, &rr, &desk) || clip.right - clip.left < n * 20 ||
-                clip.bottom - clip.top < n * 20)
+            if (!IntersectRect(&clip, &rr, &desk) || clip.right - clip.left < n * 18 ||
+                clip.bottom - clip.top < n * 18)
                 continue;
             auto im = capture(clip);
             auto b = locate(im, n);
             if (!b.len)
                 continue;
-            auto seen = readBoard(im, b, rule, dark);
+            foundGrid = true;
+            auto seen = observe(im, b, rule, dark);
             b.x += clip.left;
             b.y += clip.top;
-            if (GetAncestor(WindowFromPoint({b.x + b.len / 2, b.y + b.len / 2}), GA_ROOT) != win)
+            HWND owner = GetAncestor(WindowFromPoint({b.x + b.len / 2, b.y + b.len / 2}), GA_ROOT);
+            if (!owner || std::find(wins.begin(), wins.end(), owner) == wins.end())
                 continue;
-            if (connectBoard(b, win, seen))
+            if (connectBoard(b, owner, seen))
                 return;
         }
     }
-    stop(L"Доска не найдена. Проверьте режим или выделите поле вручную.");
+    if (!manual && ++attempts < 3) {
+        scanPending = true;
+        SetTimer(mainWin, 2, 480, nullptr);
+        return;
+    }
+    stop(hasFen && foundGrid ? L"Сверьте FEN, цвет снизу и позицию на экране."
+         : foundGrid         ? L"Сетка найдена. Проверьте вкладку, цвет фигур и тему."
+                             : L"Сетка не найдена. Выделите доску вручную без рамки.");
     ShowWindow(mainWin, SW_RESTORE);
     SetForegroundWindow(mainWin);
 }
@@ -452,6 +544,8 @@ void beginSearch(bool manual) {
     ++generation;
     busy = false;
     hint = {};
+    attempts = 0;
+    foundGrid = false;
     ShowWindow(overlay, SW_HIDE);
     ShowWindow(mirror, SW_HIDE);
     ShowWindow(mainWin, SW_MINIMIZE);
@@ -492,7 +586,15 @@ void tick() {
         DwmFlush();
     }
     auto im = capture(boxRect());
-    auto seen = im.w ? readBoard(im, {0, 0, region.len}, rule, dark) : Reading{};
+    auto seen = observe(im, {0, 0, region.len}, rule, dark);
+    if (IsWindowVisible(overlay) && (!seen.valid || !matches(board, seen.pieces))) {
+        // Some compositors include the transparent hint layer in a screen DC.
+        ShowWindow(overlay, SW_HIDE);
+        DwmFlush();
+        suppress = true;
+        auto clean = capture(boxRect());
+        seen = observe(clean, {0, 0, region.len}, rule, dark);
+    }
     if (!seen.valid) {
         repeats = 0;
         waiting = true;
@@ -539,16 +641,59 @@ void tick() {
     }
     if (repeats > 2)
         return;
-    if (follow(board, seen.pieces)) {
+    if (isChess() ? chess::track(board, seen.pieces, seen.types) : follow(board, seen.pieces)) {
         waiting = false;
         repeats = 0;
         analyse();
     } else
-        lost(L"Завершите взятие или нажмите F7 для сверки.");
+        lost(isChess() ? L"Проверьте позицию и очередь хода. F7 — сверка."
+                       : L"Завершите взятие или нажмите F7 для сверки.");
 }
 void action(int id) {
     if (scanPending || IsWindowVisible(selectWin))
         return;
+    if (id == 30 || id == 31) {
+        if ((id == 31) == isChess())
+            return;
+        if (!isChess())
+            previousDraughts = rule;
+        rule = id == 31 ? Chess : previousDraughts;
+        hasFen = false;
+        board = {};
+        board.rule = rule;
+        board.turn = ((rule == English) != dark) ? -1 : 1;
+        stop(L"Проверьте цвет снизу и нажмите «Найти доску».");
+        return;
+    }
+    if (id == 32 && isChess()) {
+        if (hasFen) {
+            hasFen = false;
+            stop(L"FEN сброшен. Используется позиция с экрана.");
+            return;
+        }
+        std::string text;
+        if (OpenClipboard(mainWin)) {
+            HANDLE h = GetClipboardData(CF_UNICODETEXT);
+            auto data = h ? (const wchar_t *)GlobalLock(h) : nullptr;
+            if (data) {
+                size_t limit = std::min<size_t>(GlobalSize(h) / sizeof(wchar_t), 256);
+                for (size_t i = 0; i < limit && data[i] && data[i] < 128; i++)
+                    text += char(data[i]);
+                GlobalUnlock(h);
+            }
+            CloseClipboard();
+        }
+        if (!chess::fen(text, dark, preset)) {
+            MessageBoxW(mainWin,
+                        L"Скопируйте FEN с расстановкой, ходом, рокировкой и полем взятия на проходе.",
+                        L"Не удалось прочитать FEN", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        hasFen = true;
+        board.turn = preset.turn;
+        stop(L"FEN принят. Нажмите «Найти доску» для сверки с экраном.");
+        return;
+    }
     if (id == 20 || id == 21) {
         beginSearch(id == 21);
         return;
@@ -568,12 +713,18 @@ void action(int id) {
     }
     if ((id == 12 || id == 13) && dark != (id == 13)) {
         dark = id == 13;
+        hasFen = false;
         board.turn = ((rule == English) != dark) ? -1 : 1;
         stop(L"Выберите, чей сейчас ход, и нажмите «Найти доску».");
         return;
     }
-    if (id == 14 || id == 15)
+    if (id == 14 || id == 15) {
         board.turn = id == 14 ? 1 : -1;
+        if (hasFen && board.turn != preset.turn) {
+            hasFen = false;
+            status = L"Очередь изменена. FEN сброшен.";
+        }
+    }
     if (id >= 16 && id <= 18)
         speed = id - 16;
     analyse();
@@ -624,6 +775,14 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 paintMirror(dc);
             else if (h == overlay) {
                 fill(dc, r, keyColor);
+                // Small corner marks confirm detection even before the first recommendation.
+                int w = std::clamp(region.len / 28, 8, 24);
+                for (int a : {0, 1})
+                    for (int b : {0, 1}) {
+                        int x = a ? region.len - 3 : 2, y = b ? region.len - 3 : 2;
+                        stroke(dc, x, y, x + (a ? -w : w), y, 3, mint);
+                        stroke(dc, x, y, x, y + (b ? -w : w), 3, mint);
+                    }
                 drawMove(dc, 0, 0, region.len);
             } else {
                 fill(dc, r, RGB(14, 24, 45));
@@ -647,6 +806,10 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (h == overlay)
             return HTTRANSPARENT;
         break;
+    case WM_RBUTTONDOWN:
+        if (h != mirror || !isChess())
+            break;
+        [[fallthrough]];
     case WM_LBUTTONDOWN: {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (h == selectWin) {
@@ -663,7 +826,15 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (h == mirror && live && p.x >= 20 && p.x < 380 && p.y >= 48 && p.y < 408) {
             int n = board.n(), i = (p.x - 20) * n / SIDE + ((p.y - 48) * n / SIDE) * n;
             auto &c = board.c[i];
-            if (c) {
+            if (isChess()) {
+                if (msg == WM_RBUTTONDOWN)
+                    c = c ? -c : -1;
+                else
+                    c = (c < 0 ? -1 : 1) * ((std::abs(c) + 1) % 7);
+                board.castle = 0;
+                board.ep = -1;
+                analyse();
+            } else if (c) {
                 c = std::abs(c) == 1 ? c * 2 : c / 2;
                 analyse();
             }

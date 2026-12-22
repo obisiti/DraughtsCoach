@@ -1,4 +1,4 @@
-#include "vision.hpp"
+#include "chessvision.hpp"
 #include <cassert>
 #include <iostream>
 using namespace dc;
@@ -24,7 +24,75 @@ Image render(Position b, Box area, bool invert) {
         }
     return im;
 }
+static long long perft(const Position &b, int depth) {
+    if (!depth)
+        return 1;
+    long long n = 0;
+    for (auto &m : chess::moves(b))
+        n += perft(chess::make(b, m), depth - 1);
+    return n;
+}
+static Cells signs(Cells c) {
+    for (auto &p : c)
+        p = (p > 0) - (p < 0);
+    return c;
+}
+static void testChess() {
+    for (bool flip : {false, true}) {
+        auto start = chess::start(flip);
+        assert(chess::valid(start));
+        auto image = render(start, {269, 111, 428}, flip);
+        Image cropped(427, 424);
+        for (int y = 0; y < 424; y++)
+            for (int x = 0; x < 427; x++)
+                cropped.px[y * 427 + x] = image.px[(y + 114) * image.w + x + 270];
+        for (auto frame : {&image, &cropped}) {
+            Box area = locate(*frame, 8);
+            auto view = observe(*frame, area, Chess, flip);
+            assert(view.valid && matches(start, view.pieces));
+            assert(recognizeChess(view, flip, start.turn).c == start.c);
+        }
+        assert(perft(start, 1) == 20 && perft(start, 2) == 400 && perft(start, 3) == 8902 &&
+               perft(start, 4) == 197281);
+        auto b = start;
+        auto after = chess::make(b, chess::moves(b).front());
+        after = chess::make(after, chess::moves(after).front());
+        assert(chess::track(b, signs(after.c), after.c) && b.c == after.c && b.turn == start.turn);
+        assert(chess::fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", flip, b));
+        assert(perft(b, 1) == 48 && perft(b, 2) == 2039 && perft(b, 3) == 97862);
+        assert(chess::fen("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", flip, b));
+        assert(perft(b, 3) == 2812);
+        assert(chess::fen("4k3/P7/8/8/8/8/8/4K3 w - -", flip, b));
+        int promotions = 0;
+        for (auto &m : chess::moves(b))
+            if (m.promotion) {
+                auto a = chess::make(b, m);
+                auto test = b;
+                assert(chess::track(test, signs(a.c), a.c) && test.c == a.c);
+                ++promotions;
+            }
+        assert(promotions == 4);
+        assert(chess::fen("4k3/8/8/3pP3/8/8/8/4K3 w - d6", flip, b));
+        bool ep = false;
+        for (auto &m : chess::moves(b))
+            if (m.kills) {
+                auto a = chess::make(b, m);
+                assert(!a.c[flip ? 36 : 27] && a.c[flip ? 44 : 19] == b.turn);
+                ep = true;
+            }
+        assert(ep);
+        assert(chess::fen("7k/8/5KQ1/8/8/8/8/8 w - - 0 1", flip, b));
+        auto r = chess::Engine().run(b, 150);
+        assert(!r.line.empty() && r.score == 29999);
+        auto mate = chess::make(b, r.line[0]);
+        assert(chess::check(mate, mate.turn) && chess::moves(mate).empty());
+        assert(!chess::fen("8/8/8/8/8/8/8/8 w - -", flip, b));
+    }
+    std::cout << "Chess OK: rotations, castling, en passant, promotions, mate, FEN and tracking\n";
+}
+
 int main() {
+    testChess();
     int cases = 0;
     for (int r = 0; r < 9; ++r) {
         auto b = initial(Rule(r));
@@ -107,4 +175,5 @@ int main() {
     for (auto &m : legal(b))
         assert(m.kills == 1);
     std::cout << "OK: 9 variants, " << cases << " images, tracking, sacrifice, captures, promotion\n";
+    return 0;
 }

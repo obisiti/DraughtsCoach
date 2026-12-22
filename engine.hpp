@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace dc {
-enum Rule { English, Russian, Brazilian, International, Thai, Italian, Turkish, Portuguese, Frisian };
+enum Rule { English, Russian, Brazilian, International, Thai, Italian, Turkish, Portuguese, Frisian, Chess };
 inline int sizeOf(Rule r) { return r == International || r == Frisian ? 10 : 8; }
 inline bool shortKing(Rule r) { return r == English || r == Italian; }
 using Cells = std::array<signed char, 100>;
@@ -18,6 +18,8 @@ struct Position {
     Rule rule = Russian;
     Cells c{};
     int turn = 1;
+    int castle = 0, ep = -1;
+    bool flipped = false;
     int last[2] = {-1, -1}, streak[2] = {};
     int n() const { return sizeOf(rule); }
 };
@@ -38,6 +40,7 @@ inline Position initial(Rule r, int turn = 1) {
 }
 struct Move {
     int from = 0, len = 0, kills = 0, kings = 0, firstKing = 99, finalPiece = 0;
+    bool promotion = false;
     std::array<unsigned char, 50> path{}, taken{};
     int to() const { return path[len - 1]; }
 };

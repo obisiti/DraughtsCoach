@@ -1,5 +1,5 @@
 #pragma once
-#include "engine.hpp"
+#include "chess.hpp"
 #include <cmath>
 
 namespace dc {
@@ -25,14 +25,15 @@ inline std::vector<Axis> axes(const std::vector<int> &strength, int n, int bound
         if (strength[i] >= 12 && strength[i] >= strength[i - 1] && strength[i] > strength[i + 1])
             peaks.push_back(i);
     std::sort(peaks.begin(), peaks.end(), [&](int a, int b) { return strength[a] > strength[b]; });
-    if (peaks.size() > 96)
-        peaks.resize(96);
+    if (peaks.size() > 160)
+        peaks.resize(160);
     std::vector<Axis> result;
     for (int a : peaks)
         for (int b : peaks) {
             double pitch = double(b - a) / (n - 2);
             int start = std::lround(a - pitch), len = std::lround(n * pitch);
-            if (pitch < 20 || start < -3 || len > bound + 3 || start + len > size + 3)
+            int margin = std::max(5, len / 60);
+            if (pitch < 18 || start < -margin || len > bound + margin || start + len > size + margin)
                 continue;
             int score = 0, good = 0;
             for (int i = 0; i <= n; ++i) {
@@ -79,23 +80,25 @@ inline int gridQuality(const Image &im, Box b, int n) {
 }
 inline Box locate(const Image &im, int n) {
     std::vector<int> xs(im.w), ys(im.h);
-    for (int y = 1; y < im.h; ++y)
-        for (int x = 1; x < im.w; ++x) {
+    for (int y = 2; y < im.h; ++y)
+        for (int x = 2; x < im.w; ++x) {
             int l = im.lum(x, y);
-            xs[x] += std::abs(l - im.lum(x - 1, y)) >= 12;
-            ys[y] += std::abs(l - im.lum(x, y - 1)) >= 12;
+            xs[x] += 2 * (std::abs(l - im.lum(x - 1, y)) >= 10);
+            xs[x - 1] += std::abs(l - im.lum(x - 2, y)) >= 15;
+            ys[y] += 2 * (std::abs(l - im.lum(x, y - 1)) >= 10);
+            ys[y - 1] += std::abs(l - im.lum(x, y - 2)) >= 15;
         }
     auto xx = axes(xs, n, im.h), yy = axes(ys, n, im.w);
     Box found;
     int best = 0;
     for (auto x : xx)
         for (auto y : yy) {
-            if (std::abs(x.len - y.len) > 6)
+            if (std::abs(x.len - y.len) > std::max(7, x.len / 70))
                 continue;
             Box b{x.start, y.start, std::min({(x.len + y.len) / 2, im.w - x.start, im.h - y.start})};
             int q = gridQuality(im, b, n);
-            int score = q * 1000 + (x.score + y.score) / 4 + b.len;
-            if (q >= 84 && score > best) {
+            int score = q * 100 + (x.score + y.score) / 4 + b.len;
+            if (q >= 78 && score > best) {
                 best = score;
                 found = b;
             }
@@ -103,6 +106,7 @@ inline Box locate(const Image &im, int n) {
     return found;
 }
 struct Reading {
+    Cells types{};
     Cells pieces{};
     bool valid = false;
 };
@@ -118,9 +122,9 @@ inline Reading readBoard(const Image &im, Box b, Rule rule, bool darkBelow) {
             double a = 6.28318530718 * j / 16;
             int v = sample(im, b, n, i, .5 + .275 * std::cos(a), .5 + .275 * std::sin(a));
             ring[j] = v;
-            diff += std::abs(v - base) >= 25;
+            diff += std::abs(v - base) >= 22;
         }
-        if (diff < 11)
+        if (diff < 9)
             continue;
         std::sort(ring, ring + 16);
         int v = (ring[7] + ring[8]) / 2;
@@ -136,8 +140,14 @@ inline Reading readBoard(const Image &im, Box b, Rule rule, bool darkBelow) {
     int limit = rule == Turkish ? 16 : (rule == Thai ? 8 : (n == 10 ? 20 : 12));
     if (counts[0] > limit || counts[1] > limit)
         return out;
-    if (rule != Turkish && parity[0] && parity[1])
-        return out;
+    if (rule != Turkish && parity[0] && parity[1]) {
+        // Ignore small marks or move indicators on the unused colour.
+        if (std::min(parity[0], parity[1]) > 2 || std::max(parity[0], parity[1]) < 6)
+            return out;
+        for (int i = 0; i < n * n; ++i)
+            if (((i + i / n) & 1) == (parity[1] < parity[0]))
+                out.pieces[i] = 0;
+    }
     out.valid = counts[0] + counts[1] > 0;
     return out;
 }
