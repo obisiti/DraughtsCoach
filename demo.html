@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DraughtsCoach · Тренировка</title>
+<style>
+*{box-sizing:border-box}body{background:#111721;color:#f2f6fa;font:16px/1.5 system-ui;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;gap:4vw;padding:16px}article{width:min(310px,80vw)}h1{font-size:30px;line-height:1.16;margin:16px 0}small{color:#69e7bf;letter-spacing:1.5px;font-weight:650}p{color:#bac9d6}main{display:grid;grid-template-columns:repeat(8,1fr);width:min(55vw,83vh,720px);aspect-ratio:1;box-shadow:0 12px 48px #0005}div{background:#dfc39f;position:relative}div.d{background:#a07958}i{position:absolute;inset:10%;border-radius:50%;background:#27272c;border:1px solid #222;box-shadow:inset 0 2px 3px #ffffff42,0 3px 4px #0006}i:after{content:'';position:absolute;inset:14%;border-radius:50%;border:1.5px solid #0003}i.w{background:#fff5e0;border-color:#e4d7bf}button{padding:10px 18px;font:inherit;font-weight:600;cursor:pointer;background:#69e7bf;border:none;border-radius:8px;color:#0c2d2b}button+button{background:#27374b;color:white;margin-left:10px}#msg{min-height:74px;color:#fff}@media(max-width:780px){body{flex-direction:column}main{width:min(90vw,55vh)}article{width:min(90vw,490px)}h1{font-size:22px}#msg{min-height:36px}}
+</style>
+<main id="board" aria-label="Учебная позиция"></main>
+<article><small>DRAUGHTSCOACH · 8 × 8</small><h1>Жертва ради тройного взятия</h1>
+<p>Выбери русские шашки, белые снизу и «Я». В приложении нажми «Найти доску». Сверь стрелку с первым ходом.</p>
+<p id="msg" aria-live="polite"></p>
+<button onclick="draw((k+1)%6)" id="next">Следующий ход</button><button onclick="draw(0)">Сначала</button>
+</article>
+<script>
+const frames=[
+ [[44,46,55],[14,28,30],"Ход белых. Как вынудить чёрных открыть диагональ?"],
+ [[44,37,55],[14,28,30],"Белые сыграли g3 – f4. Чёрные обязаны бить."],
+ [[44,55],[14,30,46],"Чёрные ответили e5 × g3. Теперь проверь всю цепочку белых."],
+ [[44,37],[14,30],"Первое взятие. Шашка с h2 оказалась на f4."],
+ [[44,23],[14],"Второе взятие. Следующая остановка — f8."],
+ [[44,5],[],"Три взятия подряд. Белые выиграли, отдав одну шашку. Для повтора нажми F7 после сброса."]
+];
+let k;
+function draw(i){
+ k=i;
+ const [white,black,msg]=frames[i],board=document.querySelector('main');
+ board.replaceChildren();
+ for(let j=0;j<64;j++){
+  const cell=document.createElement('div');
+  if((j+Math.floor(j/8))%2) cell.className='d';
+  if(white.includes(j)||black.includes(j)){
+   const piece=document.createElement('i');if(white.includes(j))piece.className='w';cell.append(piece);
+  }
+  board.append(cell);
+ }
+ document.querySelector('#msg').textContent=msg;
+ document.querySelector('#next').textContent=i===5?'Повторить':'Дальше →';
+}
+draw(0);
+</script>
+</html>
